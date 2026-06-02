@@ -1,0 +1,188 @@
+<!DOCTYPE html><html lang="da">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forbrugs-app Auto-Sync</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; background:#f4f7f6; color:#333; padding:15px; max-width: 900px; margin: auto; }
+    h1 { color:#2c3e50; border-bottom: 2px solid #00ffcc; padding-bottom: 10px; font-size: 24px; display: flex; justify-content: space-between; align-items: center; }
+    .sync-indicator { font-size: 12px; color: #00cc88; background: rgba(0,204,136,0.1); padding: 5px 10px; border-radius: 20px; font-weight: normal; }
+    .card { background:#fff; padding:15px; margin-bottom:15px; border-radius:12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+    .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 15px; }
+    .stat-box { background:#2c3e50; color: white; padding:12px; border-radius:12px; text-align: center; border-bottom: 4px solid #00ffcc; }
+    .stat-box .value { display: block; font-size: 20px; color: #00ffcc; font-weight: bold; margin: 5px 0; }
+    .filter-group { display: flex; gap: 8px; flex-wrap: wrap; background: #eee; padding: 10px; border-radius: 8px; }
+    .filter-group div { flex: 1; min-width: 120px; }
+    label { font-size: 11px; color: #666; display: block; margin-top: 5px; }
+    input, select, button { padding:12px; margin-top:5px; width:100%; border-radius: 8px; border: 1px solid #ddd; font-size: 16px; box-sizing: border-box; }
+    button { background:#2c3e50; color: white; border:none; font-weight:bold; cursor:pointer; }
+    .save-btn { background:#00cc88; color: white; margin-top: 15px; font-size: 18px; }
+    .delete-btn { background:#e74c3c; padding: 5px 10px; font-size: 12px; width: auto; display: inline-block; margin: 0; }
+    table { width:100%; margin-top:10px; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom:1px solid #eee; padding:10px; text-align:left; }
+    .badge { background: #00ffcc; color: #111; padding: 2px 8px; border-radius: 10px; font-size: 11px; }
+  </style>
+</head>
+<body>
+
+<h1>
+  <span>📊 Forbrugs-app</span>
+  <span class="sync-indicator" id="syncStatus">🔄 Synkroniserer...</span>
+</h1>
+
+<div id="mainApp">
+    <div class="card">
+        <h2>🚀 Oversigt <span id="viewLabel" class="badge">Måned</span></h2>
+        <div class="filter-group">
+            <div><label>År:</label><select id="filterYear" onchange="render()"><option>2025</option><option>2026</option></select></div>
+            <div><label>Måned:</label><select id="filterMonth" onchange="render()"><option value="all">Hele året</option><option value="1">Januar</option><option value="2">Februar</option><option value="3">Marts</option><option value="4">April</option><option value="5">Maj</option><option value="6">Juni</option><option value="7">Juli</option><option value="8">August</option><option value="9">September</option><option value="10">Oktober</option><option value="11">November</option><option value="12">December</option></select></div>
+            <div><label>Dag:</label><input type="date" id="filterDay" onchange="render()" /></div>
+        </div>
+        <div id="dashboard" class="dashboard-grid"></div>
+    </div>
+
+    <div class="card">
+      <h2>➕ Ny måling</h2>
+      <select id="meter">
+        <option>Spædevand</option><option>Råvand</option><option>El 1</option><option>El 2</option><option>N-Gas</option><option>LPG</option>
+      </select>
+      <input type="datetime-local" id="dateInput" />
+      <input type="number" id="value" placeholder="Indtast målerstand" step="0.001" />
+      <button class="save-btn" id="saveBtn" onclick="saveReading()">GEM MÅLING</button>
+    </div>
+
+    <div class="card">
+      <h2>📜 Historik</h2>
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr><th>Måler</th><th>Dato</th><th>Stand</th><th>Forbrug</th><th></th></tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+    </div>
+</div>
+
+<script>
+let data = JSON.parse(localStorage.getItem('forbrug_backup')) || [];
+
+// Unik sky-database til jeres målinger
+const SKY_DATABASE_URL = 'https://kvdb.io/MN7769Anb8686B6fAsD682/forbrug_data_v2';
+
+function setNow() {
+    const now = new Date();
+    now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+    document.getElementById('dateInput').value = now.toISOString().slice(0, 16);
+    document.getElementById('filterMonth').value = now.getMonth() + 1;
+    document.getElementById('filterYear').value = now.getFullYear();
+}
+
+async function loadFromSky() {
+    try {
+        const response = await fetch(SKY_DATABASE_URL);
+        if (response.ok) {
+            const skyData = await response.json();
+            if (skyData && skyData.length > 0) {
+                data = skyData;
+                localStorage.setItem('forbrug_backup', JSON.stringify(data));
+            }
+        }
+        document.getElementById('syncStatus').innerText = "✅ Synkroniseret";
+        document.getElementById('syncStatus').style.color = "#00cc88";
+    } catch (e) {
+        document.getElementById('syncStatus').innerText = "⚠️ Offline (Gemmer lokalt)";
+        document.getElementById('syncStatus').style.color = "#ff9900";
+    }
+    calculateAndRender();
+}
+
+async function saveReading() {
+  const meter = document.getElementById('meter').value;
+  const value = Number(document.getElementById('value').value);
+  const dateInputVal = document.getElementById('dateInput').value;
+  
+  if (isNaN(value) || !dateInputVal) return alert('Udfyld alt');
+
+  const d = new Date(dateInputVal);
+  const saveBtn = document.getElementById('saveBtn');
+  
+  saveBtn.disabled = true;
+  saveBtn.innerText = "GEMMER...";
+
+  data.push({
+    id: Date.now(), meter, value, timestamp: d.getTime(),
+    dateOnly: d.toISOString().split('T')[0],
+    year: d.getFullYear().toString(),
+    month: (d.getMonth() + 1).toString(),
+    dateStr: d.toLocaleString('da-DK', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+  });
+
+  calculateAndRender();
+  localStorage.setItem('forbrug_backup', JSON.stringify(data));
+
+  try {
+      await fetch(SKY_DATABASE_URL, {
+          method: 'POST',
+          body: JSON.stringify(data)
+      });
+  } catch(e) {
+      console.log("Kunne ikke sende til skyen, gemt lokalt.");
+  }
+
+  document.getElementById('value').value = '';
+  setNow();
+  saveBtn.disabled = false;
+  saveBtn.innerText = "GEM MÅLING";
+}
+
+function calculateAndRender() {
+  data.sort((a, b) => a.timestamp - b.timestamp);
+  const lastVals = {};
+  data.forEach(e => {
+    e.forbrug = (lastVals[e.meter] !== undefined) ? e.value - lastVals[e.meter] : 0;
+    lastVals[e.meter] = e.value;
+  });
+  render();
+}
+
+function render() {
+  const selYear = document.getElementById('filterYear').value;
+  const selMonth = document.getElementById('filterMonth').value;
+  const selDay = document.getElementById('filterDay').value;
+  
+  const dashboard = document.getElementById('dashboard');
+  dashboard.innerHTML = '';
+  ["Spædevand", "Råvand", "El 1", "El 2", "N-Gas", "LPG"].forEach(m => {
+    const meterData = data.filter(d => d.meter === m);
+    let filtered = selDay ? meterData.filter(d => d.dateOnly === selDay) : 
+                  (selMonth === "all" ? meterData.filter(d => d.year === selYear) : 
+                   meterData.filter(d => d.year === selYear && d.month === selMonth));
+    
+    const sum = filtered.reduce((a, b) => a + b.forbrug, 0);
+    const lastStand = meterData.length > 0 ? meterData[meterData.length - 1].value : "-";
+    dashboard.innerHTML += `<div class="stat-box"><small>${m}</small><span class="value">${sum.toFixed(1)}</span><small style="opacity:0.7">Stand: ${lastStand}</small></div>`;
+  });
+
+  const log = document.getElementById('log');
+  log.innerHTML = '';
+  [...data].reverse().slice(0, 30).forEach(d => {
+    log.innerHTML += `<tr><td><strong>${d.meter}</strong></td><td><small>${d.dateStr}</small></td><td>${d.value}</td><td style="color:#00aa77">+${d.forbrug.toFixed(2)}</td><td><button class="delete-btn" onclick="deleteReading(${d.id})">Slet</button></td></tr>`;
+  });
+}
+
+async function deleteReading(id) {
+    if(confirm("Slet denne måling?")) { 
+        data = data.filter(d => d.id !== id); 
+        calculateAndRender();
+        localStorage.setItem('forbrug_backup', JSON.stringify(data));
+        try {
+            await fetch(SKY_DATABASE_URL, { method: 'POST', body: JSON.stringify(data) });
+        } catch(e) {}
+    }
+}
+
+setNow();
+loadFromSky();
+setInterval(loadFromSky, 30000); // Tjekker efter nye tal hvert 30. sekund
+</script>
+</body>
+</html>
